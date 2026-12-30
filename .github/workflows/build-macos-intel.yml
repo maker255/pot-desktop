@@ -1,0 +1,50 @@
+name: Build macOS Intel
+# Manually triggered from the Actions tab; builds an unsigned x86_64 .dmg.
+on:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        # Apple Silicon runner cross-compiling to x86_64 (Intel runners are retired).
+        runs-on: macos-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Set Cargo version from tauri.conf.json
+              run: |
+                  VERSION=$(node -p "require('./src-tauri/tauri.conf.json').package.version")
+                  sed -i '' "s/^version = \"0.0.0\"/version = \"${VERSION}\"/" src-tauri/Cargo.toml
+                  echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+            - uses: actions/setup-node@v4
+              with:
+                  node-version: 21
+
+            # Same toolchain as the local Linux build; newer Rust breaks some locked crates.
+            - uses: dtolnay/rust-toolchain@1.83.0
+              with:
+                  targets: x86_64-apple-darwin
+
+            - uses: pnpm/action-setup@v4
+              with:
+                  version: 9
+
+            - run: pnpm install
+
+            - name: Build
+              env:
+                  # Signs the updater bundle; must match the pubkey in tauri.conf.json.
+                  TAURI_PRIVATE_KEY: ${{ secrets.TAURI_PRIVATE_KEY }}
+                  TAURI_KEY_PASSWORD: ${{ secrets.TAURI_KEY_PASSWORD }}
+              run: pnpm tauri build --target x86_64-apple-darwin
+
+            - uses: actions/upload-artifact@v4
+              with:
+                  name: pot_${{ env.VERSION }}_macos_x64
+                  path: |
+                      src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+                      src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.app.tar.gz*
+                  if-no-files-found: error

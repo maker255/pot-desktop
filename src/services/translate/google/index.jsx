@@ -12,9 +12,8 @@ export async function translate(text, from, to, options = {}) {
         custom_url = 'https://' + custom_url;
     }
 
-    let res = await fetch(
-        `${custom_url}/translate_a/single?dt=at&dt=bd&dt=ex&dt=ld&dt=md&dt=qca&dt=rw&dt=rm&dt=ss&dt=t`,
-        {
+    const request = (base) =>
+        fetch(`${base}/translate_a/single?dt=at&dt=bd&dt=ex&dt=ld&dt=md&dt=qca&dt=rw&dt=rm&dt=ss&dt=t`, {
             method: 'GET',
             headers: { 'content-type': 'application/json' },
             query: {
@@ -30,9 +29,19 @@ export async function translate(text, from, to, options = {}) {
                 kc: '7',
                 q: text,
             },
+        });
+
+    let res = await request(custom_url);
+    // translate.google.com rate-limits shared/datacenter proxy IPs with a 429 "Sorry..." page.
+    // The googleapis host serves the same API and is throttled separately.
+    const FALLBACK = 'https://translate.googleapis.com';
+    if ((!res.ok || !Array.isArray(res.data)) && custom_url.replace(/\/+$/, '') !== FALLBACK) {
+        const retry = await request(FALLBACK);
+        if (retry.ok && Array.isArray(retry.data)) {
+            res = retry;
         }
-    );
-    if (res.ok) {
+    }
+    if (res.ok && Array.isArray(res.data)) {
         let result = res.data;
         // 词典模式
         if (result[1]) {

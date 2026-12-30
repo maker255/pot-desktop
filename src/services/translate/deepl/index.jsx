@@ -15,7 +15,36 @@ export async function translate(text, from, to, options = {}) {
     }
 }
 
+// The legacy www2.deepl.com/jsonrpc endpoint now only returns an "update your app" notice.
+// oneshot-free uses the official v1 request/response shape with no key.
+// It needs regional codes such as zh-Hans; bare "ZH" is echoed back untranslated.
+const ONESHOT_LANG = { ZH: 'zh-Hans', 'PT-PT': 'pt-PT', 'PT-BR': 'pt-BR' };
+
 async function translate_by_free(text, from, to) {
+    const body = { text: [text], target_lang: ONESHOT_LANG[to] ?? to.toLowerCase() };
+    if (from !== 'auto') {
+        body.source_lang = (ONESHOT_LANG[from] ?? from).split('-')[0].toLowerCase();
+    }
+
+    let res = await fetch('https://oneshot-free.www.deepl.com/v1/translate', {
+        method: 'POST',
+        body: Body.json(body),
+        headers: { 'Content-Type': 'application/json', Authorization: 'None' },
+    });
+
+    if (res.ok) {
+        const result = res.data;
+        if (result && result.translations && result.translations[0]) {
+            return result.translations[0].text.trim();
+        } else {
+            throw JSON.stringify(result);
+        }
+    } else {
+        throw `Http Request Error\nHttp Status: ${res.status}\n${JSON.stringify(res.data)}`;
+    }
+}
+
+async function translate_by_free_legacy(text, from, to) {
     const url = 'https://www2.deepl.com/jsonrpc';
     const rand = getRandomNumber();
     const body = {
@@ -50,7 +79,13 @@ async function translate_by_free(text, from, to) {
     if (res.ok) {
         let result = res.data;
         if (result && result.result && result.result.texts) {
-            return result.result.texts[0].text.trim();
+            const out = result.result.texts[0].text.trim();
+            // DeepL now answers the legacy free endpoint with an "update your app" notice
+            // instead of a translation.
+            if (out.startsWith("You're using an older version of DeepL")) {
+                throw 'DeepL free mode is no longer available. Switch the service type to "API" (free API keys end with ":fx") or "DeepLX".';
+            }
+            return out;
         } else {
             throw JSON.stringify(result);
         }

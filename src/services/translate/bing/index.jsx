@@ -1,61 +1,74 @@
-import { fetch } from '@tauri-apps/api/http';
+import { fetch, Body } from '@tauri-apps/api/http';
 
-export async function translate(text, from, to) {
-    const token_url = 'https://edge.microsoft.com/translate/auth';
+// edge.microsoft.com/translate/auth now returns 404, so we use the token
+// embedded in the public www.bing.com/translator page instead.
+const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 
-    let token = await fetch(token_url, {
+let cached = null; // { key, token, ig, host, expiresAt }
+
+async function getToken(force = false) {
+    if (!force && cached && Date.now() < cached.expiresAt) {
+        return cached;
+    }
+    const res = await fetch('https://www.bing.com/translator', {
         method: 'GET',
-        headers: {
-            'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.1774.42',
-        },
+        headers: { 'User-Agent': UA },
         responseType: 2,
     });
+    if (!res.ok) {
+        throw `Get Token Failed\nHttp Status: ${res.status}`;
+    }
+    const html = res.data;
+    const m = html.match(/params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)",(\d+)/);
+    if (!m) {
+        throw 'Get Token Failed';
+    }
+    const ig = (html.match(/IG:"([A-F0-9]+)"/) || [])[1] || '1';
+    // Redirects (e.g. cn.bing.com) must keep using the host that issued the token.
+    const host = (res.url && new URL(res.url).origin) || 'https://www.bing.com';
+    // Refresh a minute before the server-side expiry.
+    const ttl = Math.max(Number(m[3]) - 60000, 60000);
+    cached = { key: m[1], token: m[2], ig, host, expiresAt: Date.now() + ttl };
+    return cached;
+}
 
-    if (token.ok) {
-        const url = 'https://api-edge.cognitive.microsofttranslator.com/translate';
+async function request(text, from, to, auth) {
+    return fetch(`${auth.host}/ttranslatev3?isVertical=1&IG=${auth.ig}&IID=translator.5023`, {
+        method: 'POST',
+        headers: {
+            'User-Agent': UA,
+            Referer: `${auth.host}/translator`,
+        },
+        body: Body.form({
+            fromLang: from === '' ? 'auto-detect' : from,
+            to: to,
+            text: text,
+            token: auth.token,
+            key: auth.key,
+        }),
+    });
+}
 
-        let res = await fetch(url, {
-            method: 'POST',
-            headers: {
-                accept: '*/*',
-                'accept-language': 'zh-TW,zh;q=0.9,ja;q=0.8,zh-CN;q=0.7,en-US;q=0.6,en;q=0.5',
-                authorization: 'Bearer ' + token.data,
-                'cache-control': 'no-cache',
-                'content-type': 'application/json',
-                pragma: 'no-cache',
-                'sec-ch-ua': '"Microsoft Edge";v="113", "Chromium";v="113", "Not-A.Brand";v="24"',
-                'sec-ch-ua-mobile': '?0',
-                'sec-ch-ua-platform': '"Windows"',
-                'sec-fetch-dest': 'empty',
-                'sec-fetch-mode': 'cors',
-                'sec-fetch-site': 'cross-site',
-                Referer: 'https://appsumo.com/',
-                'Referrer-Policy': 'strict-origin-when-cross-origin',
-                'User-Agent':
-                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.1774.42',
-            },
-            query: {
-                from: from,
-                to: to,
-                'api-version': '3.0',
-                includeSentenceLength: 'true',
-            },
-            body: { type: 'Json', payload: [{ Text: text }] },
-        });
+export async function translate(text, from, to) {
+    let auth = await getToken();
+    let res = await request(text, from, to, auth);
 
-        if (res.ok) {
-            let result = res.data;
-            if (result[0].translations) {
-                return result[0].translations[0].text.trim();
-            } else {
-                throw JSON.stringify(result);
-            }
+    // Expired/invalid token comes back as {"statusCode":205} or a non-array body.
+    if (res.ok && !Array.isArray(res.data)) {
+        auth = await getToken(true);
+        res = await request(text, from, to, auth);
+    }
+
+    if (res.ok) {
+        const result = res.data;
+        if (Array.isArray(result) && result[0] && result[0].translations) {
+            return result[0].translations[0].text.trim();
         } else {
-            throw `Http Request Error\nHttp Status: ${res.status}\n${JSON.stringify(res.data)}`;
+            throw JSON.stringify(result);
         }
     } else {
-        throw 'Get Token Failed';
+        throw `Http Request Error\nHttp Status: ${res.status}\n${JSON.stringify(res.data)}`;
     }
 }
 
